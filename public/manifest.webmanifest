@@ -1,0 +1,26 @@
+{
+  "name": "Oakvale Oath",
+  "short_name": "Oakvale Oath",
+  "description": "A 2D pixel-art RPG where decisions matter and your morality transforms your hero and the world.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape-primary",
+  "background_color": "#0b0e14",
+  "theme_color": "#151a24",
+  "categories": ["games", "role-playing"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

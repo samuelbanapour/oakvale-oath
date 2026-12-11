@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#151a24" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Oakvale Oath — A 2D pixel-art RPG where decisions matter and your morality transforms your hero and world." />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>Oakvale Oath — 2D Pixel Morality RPG</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top RPG HUD -->
+    <header id="hud" aria-label="Player Status">
+      <div class="hud-group hud-stats">
+        <div class="stat-pill" title="Health">
+          <span class="stat-icon heart">♥</span>
+          <div class="bar-wrap"><div id="hp-bar" class="bar-fill hp-fill"></div></div>
+          <span id="hp-text" class="stat-val">100/100</span>
+        </div>
+        <div class="stat-pill" title="Willpower (Magic)">
+          <span class="stat-icon will">✦</span>
+          <div class="bar-wrap"><div id="will-bar" class="bar-fill will-fill"></div></div>
+          <span id="will-text" class="stat-val">60/60</span>
+        </div>
+        <div class="stat-pill gold-pill" title="Gold Coins">
+          <span class="stat-icon coin">●</span>
+          <span id="gold-text" class="stat-val">30g</span>
+        </div>
+      </div>
+
+      <!-- Fable-style Morality Meter -->
+      <div class="hud-group hud-morality" title="Your Morality shapes your appearance, aura, prices, and how Ashbrook sees you">
+        <div class="morality-header">
+          <span class="evil-label">😈 CORRUPT</span>
+          <span id="alignment-title" class="alignment-title">Neutral Wanderer (0)</span>
+          <span class="good-label">PURE 😇</span>
+        </div>
+        <div class="morality-track">
+          <div class="morality-center-tick"></div>
+          <div id="morality-marker" class="morality-marker" style="left: 50%"></div>
+        </div>
+      </div>
+
+      <div class="hud-group hud-actions">
+        <span id="zone-badge" class="zone-badge">Ashbrook Square</span>
+        <button id="btn-ledger" class="pixel-btn" title="Hero Ledger (Tab)">Ledger [Tab]</button>
+        <button id="btn-mute" class="pixel-btn" title="Toggle Sound (M)">SFX: ON</button>
+        <button id="btn-install-pwa" class="pixel-btn primary hidden" title="Install as App">Install</button>
+      </div>
+    </header>
+
+    <!-- Main Viewport -->
+    <main id="viewport-wrap">
+      <canvas id="game-canvas" width="320" height="224"></canvas>
+
+      <!-- Floating Quest Hint -->
+      <div id="quest-banner" class="quest-banner">
+        <span class="quest-dot">◆</span>
+        <span id="quest-hint">Speak with Villagers or Guildmaster Vance in Ashbrook Square.</span>
+      </div>
+
+      <!-- Morality / Consequence Toast -->
+      <div id="toast-area" aria-live="polite"></div>
+
+      <!-- Interaction Prompt -->
+      <div id="interact-prompt" class="interact-prompt hidden">
+        Press <kbd>E</kbd> / <kbd>Space</kbd> to interact
+      </div>
+
+      <!-- Title Overlay -->
+      <div id="title-overlay" class="modal-overlay">
+        <div class="pixel-panel title-panel">
+          <div class="title-emblem">⚔️ ⚖️ 🕯️</div>
+          <h1>OAKVALE OATH</h1>
+          <p class="subtitle">A 2D Pixel RPG where every choice carves the world — and your soul.</p>
+          <div class="title-features">
+            <div><span class="hl-gold">✦ Morality Morphing:</span> Good acts sprout a radiant halo; cruel deeds forge horns &amp; shadow aura.</div>
+            <div><span class="hl-cyan">✦ Decisions Matter:</span> Not every choice is moral — tactical &amp; political choices reshape Ashbrook too.</div>
+            <div><span class="hl-rose">✦ Living World:</span> NPCs react to your reputation, shops adjust prices, and buildings stand or burn.</div>
+          </div>
+          <div class="controls-grid">
+            <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</div>
+            <div><kbd>E</kbd> / <kbd>Space</kbd> Talk / Interact</div>
+            <div><kbd>J</kbd> / <kbd>F</kbd> Sword Slash</div>
+            <div><kbd>K</kbd> / <kbd>Q</kbd> Will Spell</div>
+            <div><kbd>H</kbd> Drink Potion</div>
+            <div><kbd>Tab</kbd> Hero Ledger</div>
+          </div>
+          <div class="title-buttons">
+            <button id="btn-new-game" class="pixel-btn primary">Begin New Oath</button>
+            <button id="btn-continue-game" class="pixel-btn hidden">Continue Saved Journey</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dialogue & Choice Modal -->
+      <div id="dialogue-overlay" class="modal-overlay hidden">
+        <div class="pixel-panel dialogue-panel">
+          <div class="dialogue-head">
+            <canvas id="portrait-canvas" width="32" height="32"></canvas>
+            <div class="dialogue-speaker-meta">
+              <div id="dialogue-speaker" class="speaker-name">Speaker</div>
+              <div id="dialogue-role" class="speaker-role">Villager</div>
+            </div>
+            <button id="btn-close-dialogue" class="pixel-btn small hidden">Close [Esc]</button>
+          </div>
+          <div id="dialogue-text" class="dialogue-text"></div>
+          <div id="dialogue-choices" class="dialogue-choices"></div>
+        </div>
+      </div>
+
+      <!-- Hero Ledger Modal -->
+      <div id="ledger-overlay" class="modal-overlay hidden">
+        <div class="pixel-panel ledger-panel">
+          <div class="ledger-header">
+            <h2>📜 Hero Ledger</h2>
+            <button id="btn-close-ledger" class="pixel-btn small">Close [Tab / Esc]</button>
+          </div>
+          <div class="ledger-grid">
+            <section class="ledger-col">
+              <h3>Soul &amp; Prowess</h3>
+              <div id="ledger-stats" class="ledger-box"></div>
+              <h3>Boons &amp; Gear</h3>
+              <div id="ledger-gear" class="ledger-box"></div>
+              <div class="ledger-footer-actions">
+                <button id="btn-save-now" class="pixel-btn">Save Progress</button>
+                <button id="btn-reset-game" class="pixel-btn danger">Restart Journey</button>
+              </div>
+            </section>
+            <section class="ledger-col">
+              <h3>Quests &amp; Rumors</h3>
+              <div id="ledger-quests" class="ledger-box scroll-box"></div>
+              <h3>World Consequences</h3>
+              <div id="ledger-consequences" class="ledger-box scroll-box"></div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- Epilogue Modal -->
+      <div id="epilogue-overlay" class="modal-overlay hidden">
+        <div class="pixel-panel epilogue-panel">
+          <div id="epilogue-badge" class="epilogue-badge">THE RECKONING</div>
+          <h2 id="epilogue-title">Legend of Ashbrook</h2>
+          <p id="epilogue-summary" class="epilogue-summary"></p>
+          <div id="epilogue-cards" class="epilogue-cards"></div>
+          <div class="epilogue-actions">
+            <button id="btn-epilogue-keep-playing" class="pixel-btn">Keep Exploring</button>
+            <button id="btn-epilogue-replay" class="pixel-btn primary">Play Again (New Choices)</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Controls Bar + Touch Pad for Mobile/Mouse convenience -->
+    <footer id="controls-bar">
+      <div class="quick-slots">
+        <button id="btn-potion" class="pixel-btn small">🧪 Potion (<span id="potion-count">2</span>) [H]</button>
+        <button id="btn-attack" class="pixel-btn small">⚔️ Slash [J]</button>
+        <button id="btn-spell" class="pixel-btn small">✨ Will [K]</button>
+        <button id="btn-interact" class="pixel-btn small">💬 Interact [E]</button>
+      </div>
+      <div class="controls-hint">
+        Move: <kbd>WASD</kbd>/<kbd>Arrows</kbd> · Attack: <kbd>J</kbd> · Will: <kbd>K</kbd> · Interact: <kbd>E</kbd> · Potion: <kbd>H</kbd> · Ledger: <kbd>Tab</kbd>
+      </div>
+      <div id="touch-dpad" class="touch-dpad" aria-label="Directional Pad">
+        <button data-dir="up" class="dpad-btn up">▲</button>
+        <button data-dir="left" class="dpad-btn left">◀</button>
+        <button data-dir="down" class="dpad-btn down">▼</button>
+        <button data-dir="right" class="dpad-btn right">▶</button>
+      </div>
+    </footer>
+  </div>
+
+  <script defer src="audio.js"></script>
+  <script defer src="sprites.js"></script>
+  <script defer src="world.js"></script>
+  <script defer src="story.js"></script>
+  <script defer src="game.js"></script>
+</body>
+</html>

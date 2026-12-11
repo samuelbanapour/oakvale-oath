@@ -1,0 +1,911 @@
+// Oakvale Oath — Main 2D Pixel Game Loop, Combat, Particles, HUD & Saves
+(() => {
+  const SAVE_KEY = "oakvale_oath_save_v1";
+  const TILE = Sprites.TILE;
+
+  const canvas = document.getElementById("game-canvas");
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingEnabled = false;
+
+  // HUD & Modal elements
+  const hpBar = document.getElementById("hp-bar");
+  const hpText = document.getElementById("hp-text");
+  const willBar = document.getElementById("will-bar");
+  const willText = document.getElementById("will-text");
+  const goldText = document.getElementById("gold-text");
+  const alignmentTitle = document.getElementById("alignment-title");
+  const moralityMarker = document.getElementById("morality-marker");
+  const zoneBadge = document.getElementById("zone-badge");
+  const questHintEl = document.getElementById("quest-hint");
+  const potionCountEl = document.getElementById("potion-count");
+  const interactPrompt = document.getElementById("interact-prompt");
+  const toastArea = document.getElementById("toast-area");
+
+  const titleOverlay = document.getElementById("title-overlay");
+  const dialogueOverlay = document.getElementById("dialogue-overlay");
+  const ledgerOverlay = document.getElementById("ledger-overlay");
+  const epilogueOverlay = document.getElementById("epilogue-overlay");
+
+  const portraitCanvas = document.getElementById("portrait-canvas");
+  const dialogueSpeaker = document.getElementById("dialogue-speaker");
+  const dialogueRole = document.getElementById("dialogue-role");
+  const dialogueText = document.getElementById("dialogue-text");
+  const dialogueChoices = document.getElementById("dialogue-choices");
+  const btnCloseDialogue = document.getElementById("btn-close-dialogue");
+  const btnContinue = document.getElementById("btn-continue-game");
+  const btnMute = document.getElementById("btn-mute");
+
+  let state = createDefaultState();
+  let enemies = [];
+  let npcs = [];
+  let objects = [];
+  let particles = [];
+  let floatingTexts = [];
+  let projectiles = [];
+  let slashArc = null;
+  let running = false;
+  let paused = true;
+  let lastTime = 0;
+  let animTimer = 0;
+  let stepTimer = 0;
+  let portalCooldown = 0;
+  let currentChoices = [];
+  let nearbyTarget = null;
+
+  const keys = new Set();
+  const touchDirs = { up: false, down: false, left: false, right: false };
+
+  function createDefaultState() {
+    return {
+      mapId: "village",
+      px: 10.5,
+      py: 7.5,
+      dir: "down",
+      hp: 100,
+      maxHp: 100,
+      will: 60,
+      maxWill: 60,
+      gold: 30,
+      atk: 14,
+      spellPower: 18,
+      potions: 2,
+      morality: 0,
+      lifesteal: false,
+      atkCooldown: 0,
+      spellCooldown: 0,
+      hurtCooldown: 0,
+      flags: {},
+      consequences: []
+    };
+  }
+
+  function saveGame(silent = false) {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+      if (!silent) toast("Progress saved!", "decision");
+    } catch (_) {}
+  }
+
+  function loadGame() {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      state = { ...createDefaultState(), ...parsed, flags: parsed.flags || {}, consequences: parsed.consequences || [] };
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function toast(msg, kind = "decision") {
+    const el = document.createElement("div");
+    el.className = `toast ${kind}`;
+    el.textContent = msg;
+    toastArea.appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+
+  function addFloatingText(x, y, text, color = "#fde047") {
+    floatingTexts.push({ x, y, text, color, life: 1.15, maxLife: 1.15 });
+  }
+
+  function spawnParticles(x, y, color, count = 8, speed = 1.6) {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = (0.3 + Math.random() * 0.7) * speed;
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 0.3,
+        color,
+        life: 0.4 + Math.random() * 0.4,
+        maxLife: 0.8
+      });
+    }
+  }
+
+  function changeMorality(delta, reason) {
+    state.morality = Math.max(-100, Math.min(100, state.morality + delta));
+    if (delta > 0) {
+      SFX.moralityGood();
+      toast(`+${delta} GOOD · ${reason}`, "good");
+      addFloatingText(state.px * TILE, state.py * TILE - 10, `+${delta} GOOD`, "#fde047");
+      spawnParticles(state.px * TILE, state.py * TILE, "#fde047", 14, 2.2);
+    } else if (delta < 0) {
+      SFX.moralityEvil();
+      toast(`${delta} EVIL · ${reason}`, "evil");
+      addFloatingText(state.px * TILE, state.py * TILE - 10, `${delta} EVIL`, "#f87171");
+      spawnParticles(state.px * TILE, state.py * TILE, "#ef4444", 14, 2.2);
+    }
+    refreshEntities();
+    updateHUD();
+    saveGame(true);
+  }
+
+  function addConsequence(text) {
+    if (!state.consequences.includes(text)) {
+      state.consequences.push(text);
+    }
+    refreshEntities();
+    updateHUD();
+    saveGame(true);
+  }
+
+  function refreshEntities() {
+    npcs = World.getDynamicNPCs(state.mapId, state);
+    objects = World.getInteractiveObjects(state.mapId, state);
+    enemies = World.createZoneEnemies(state.mapId, state);
+  }
+
+  function updateHUD() {
+    hpBar.style.width = `${Math.max(0, (state.hp / state.maxHp) * 100)}%`;
+    hpText.textContent = `${Math.ceil(state.hp)}/${state.maxHp}`;
+    willBar.style.width = `${Math.max(0, (state.will / state.maxWill) * 100)}%`;
+    willText.textContent = `${Math.floor(state.will)}/${state.maxWill}`;
+    goldText.textContent = `${state.gold}g`;
+    potionCountEl.textContent = state.potions;
+
+    const tier = Story.getAlignmentTier(state.morality);
+    const sign = state.morality > 0 ? "+" : "";
+    alignmentTitle.textContent = `${tier.label} (${sign}${state.morality})`;
+    const pct = ((state.morality + 100) / 200) * 100;
+    moralityMarker.style.left = `${pct}%`;
+    moralityMarker.style.backgroundColor =
+      tier.kind === "good" ? "#fde047" : tier.kind === "evil" ? "#ef4444" : "#f8fafc";
+
+    const mapInfo = World.MAPS[state.mapId];
+    zoneBadge.textContent = mapInfo ? mapInfo.name : state.mapId;
+    questHintEl.textContent = Story.getQuestHint(state);
+  }
+
+  // Story API passed to dialogue actions
+  const storyApi = {
+    toast,
+    changeMorality,
+    addConsequence,
+    openDialogue,
+    closeDialogue,
+    spawnZoneEnemies: () => {
+      enemies = World.createZoneEnemies(state.mapId, state);
+    },
+    finishEnding: (finalChoice) => {
+      closeDialogue();
+      const epi = Story.buildEpilogue(state, finalChoice);
+      state.flags.endingReached = true;
+      state.flags.endingTitle = epi.title;
+      addConsequence(`Final Verdict: ${epi.title}.`);
+      saveGame(true);
+
+      document.getElementById("epilogue-title").textContent = epi.title;
+      document.getElementById("epilogue-summary").textContent = epi.summary;
+      const cardsEl = document.getElementById("epilogue-cards");
+      cardsEl.innerHTML = "";
+      for (const c of epi.cards) {
+        const div = document.createElement("div");
+        div.className = "epilogue-card";
+        div.innerHTML = `<strong>${c.title}</strong><span>${c.body}</span>`;
+        cardsEl.appendChild(div);
+      }
+      paused = true;
+      epilogueOverlay.classList.remove("hidden");
+    }
+  };
+
+  function openDialogue(talkId) {
+    const node = Story.getDialogue(talkId, state, storyApi);
+    if (!node) return;
+    paused = true;
+    SFX.blip();
+    dialogueSpeaker.textContent = node.speaker;
+    dialogueRole.textContent = node.role;
+    dialogueText.textContent = node.text;
+    Sprites.renderPortrait(portraitCanvas, node.portrait || "villager");
+
+    dialogueChoices.innerHTML = "";
+    currentChoices = node.choices || [];
+    currentChoices.forEach((ch, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "choice-btn";
+      btn.disabled = !!ch.disabled;
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = `[${idx + 1}] ${ch.label}`;
+      btn.appendChild(labelSpan);
+
+      if (ch.tag) {
+        const tagSpan = document.createElement("span");
+        tagSpan.className = `choice-tag ${ch.tagClass || ""}`;
+        tagSpan.textContent = ch.tag;
+        btn.appendChild(tagSpan);
+      }
+      btn.addEventListener("click", () => {
+        if (!ch.disabled) ch.action();
+      });
+      dialogueChoices.appendChild(btn);
+    });
+
+    btnCloseDialogue.classList.toggle("hidden", currentChoices.length > 0);
+    dialogueOverlay.classList.remove("hidden");
+    updateHUD();
+  }
+
+  function closeDialogue() {
+    dialogueOverlay.classList.add("hidden");
+    currentChoices = [];
+    paused = !ledgerOverlay.classList.contains("hidden") || !titleOverlay.classList.contains("hidden") || !epilogueOverlay.classList.contains("hidden");
+    updateHUD();
+  }
+
+  function openLedger() {
+    paused = true;
+    const tier = Story.getAlignmentTier(state.morality);
+    const statsEl = document.getElementById("ledger-stats");
+    statsEl.innerHTML =
+      `<div><strong>Alignment:</strong> ${tier.label} (${state.morality > 0 ? "+" : ""}${state.morality})</div>` +
+      `<div><strong>Health:</strong> ${Math.ceil(state.hp)} / ${state.maxHp} · <strong>Will:</strong> ${Math.floor(state.will)} / ${state.maxWill}</div>` +
+      `<div><strong>Sword Attack:</strong> ${state.atk} · <strong>Will Spell:</strong> ${state.spellPower}</div>` +
+      `<div><strong>Gold:</strong> ${state.gold}g · <strong>Potions:</strong> ${state.potions}</div>` +
+      `<div><strong>Shop Modifier:</strong> ${state.morality >= 25 ? "15% Righteous Discount" : state.morality <= -25 ? "+20% Fear Markup" : "Standard Prices"}</div>`;
+
+    const gearEl = document.getElementById("ledger-gear");
+    const boons = [];
+    if (state.flags.charter === "mara") boons.push("Mara's Guild Charter (+5 Attack)");
+    if (state.flags.charter === "corin") boons.push("Corin's Guild Charter (+30 Max Will)");
+    if (state.flags.boughtBlade) boons.push("Tempered Broadsword (+5 Attack)");
+    if (state.flags.boughtArmor) boons.push("Reinforced Brigandine (+25 Max HP)");
+    if (state.flags.boughtWillFocus) boons.push("Sapphire Will Focus (+25 Will, +4 Spell)");
+    if (state.flags.boughtRelic) boons.push("Sun-Moon Amulet (+15 HP, +3 Atk/Spell)");
+    if (state.flags.shrine === "good") boons.push("Blessing of Dawn (+25 Max HP)");
+    if (state.flags.shrine === "evil") boons.push("Pact of Ash (+5 Attack & Shadow Lifesteal)");
+    gearEl.innerHTML = boons.length ? boons.map((b) => `<div>✦ ${b}</div>`).join("") : "<div>Traveler's Tunic & Iron Blade</div>";
+
+    const questsEl = document.getElementById("ledger-quests");
+    questsEl.innerHTML = Story.getQuestList(state)
+      .map((q) => `<div class="quest-item"><div class="${q.done ? "quest-done" : ""}">${q.done ? "✓" : "◆"} <strong>${q.title}</strong></div><div>${q.desc}</div></div>`)
+      .join("");
+
+    const consEl = document.getElementById("ledger-consequences");
+    consEl.innerHTML = state.consequences.length
+      ? state.consequences.map((c) => `<div>• ${c}</div>`).join("")
+      : "<div>No major choices carved into Ashbrook yet.</div>";
+
+    ledgerOverlay.classList.remove("hidden");
+  }
+
+  function closeLedger() {
+    ledgerOverlay.classList.add("hidden");
+    paused = !dialogueOverlay.classList.contains("hidden") || !titleOverlay.classList.contains("hidden") || !epilogueOverlay.classList.contains("hidden");
+  }
+
+  // Combat & Actions
+  function drinkPotion() {
+    if (paused) return;
+    if (state.potions <= 0) {
+      toast("No Healing Draughts left!", "evil");
+      return;
+    }
+    if (state.hp >= state.maxHp && state.will >= state.maxWill) {
+      toast("Already at full Health & Will!", "decision");
+      return;
+    }
+    state.potions -= 1;
+    state.hp = Math.min(state.maxHp, state.hp + 45);
+    state.will = Math.min(state.maxWill, state.will + 20);
+    SFX.spellGood();
+    addFloatingText(state.px * TILE, state.py * TILE - 8, "+45 HP", "#34d399");
+    spawnParticles(state.px * TILE, state.py * TILE, "#34d399", 10, 1.8);
+    updateHUD();
+  }
+
+  function swordAttack() {
+    if (paused || state.atkCooldown > 0) return;
+    state.atkCooldown = 0.34;
+    SFX.slash();
+
+    const dirVec = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[state.dir];
+    const hitX = state.px + dirVec[0] * 0.85;
+    const hitY = state.py + dirVec[1] * 0.85;
+    slashArc = { x: hitX * TILE, y: hitY * TILE, dir: state.dir, life: 0.16 };
+
+    let hitAny = false;
+    for (const e of enemies) {
+      const dist = Math.hypot(e.x - hitX, e.y - hitY);
+      if (dist <= 1.25) {
+        damageEnemy(e, state.atk, dirVec[0], dirVec[1]);
+        hitAny = true;
+      }
+    }
+    if (hitAny && state.lifesteal) {
+      state.hp = Math.min(state.maxHp, state.hp + 4);
+      addFloatingText(state.px * TILE, state.py * TILE - 12, "+4", "#ef4444");
+      updateHUD();
+    }
+  }
+
+  function castWillSpell() {
+    if (paused || state.spellCooldown > 0) return;
+    const cost = 15;
+    if (state.will < cost) {
+      toast("Not enough Willpower (needs 15)!", "evil");
+      return;
+    }
+    state.will -= cost;
+    state.spellCooldown = 0.6;
+    const tier = Story.getAlignmentTier(state.morality);
+
+    if (tier.kind === "evil") {
+      SFX.spellEvil();
+      const dirVec = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[state.dir];
+      projectiles.push({
+        x: state.px,
+        y: state.py,
+        vx: dirVec[0] * 7.5,
+        vy: dirVec[1] * 7.5,
+        dmg: state.spellPower + 6,
+        kind: "shadow",
+        life: 0.85
+      });
+      spawnParticles(state.px * TILE, state.py * TILE, "#ef4444", 10, 2.0);
+    } else {
+      SFX.spellGood();
+      // Solar Pulse radial blast
+      spawnParticles(state.px * TILE, state.py * TILE, "#fde047", 18, 2.8);
+      for (const e of enemies) {
+        const dist = Math.hypot(e.x - state.px, e.y - state.py);
+        if (dist <= 3.0) {
+          const nx = (e.x - state.px) / (dist || 1);
+          const ny = (e.y - state.py) / (dist || 1);
+          damageEnemy(e, state.spellPower, nx, ny);
+        }
+      }
+      if (tier.kind === "good") {
+        state.hp = Math.min(state.maxHp, state.hp + 8);
+        addFloatingText(state.px * TILE, state.py * TILE - 10, "+8 HP", "#fde047");
+      }
+    }
+    updateHUD();
+  }
+
+  function damageEnemy(e, dmg, kx = 0, ky = 0) {
+    e.hp -= dmg;
+    e.hitFlash = 0.16;
+    e.x += kx * 0.35;
+    e.y += ky * 0.35;
+    SFX.hit();
+    addFloatingText(e.x * TILE, e.y * TILE - 10, `-${dmg}`, "#fca5a5");
+    spawnParticles(e.x * TILE, e.y * TILE, "#f87171", 8, 1.6);
+
+    if (e.hp <= 0) {
+      e.dead = true;
+      state.gold += e.rewardGold || 5;
+      SFX.coin();
+      addFloatingText(e.x * TILE, e.y * TILE - 16, `+${e.rewardGold || 5}g`, "#facc15");
+      spawnParticles(e.x * TILE, e.y * TILE, "#facc15", 12, 2.0);
+    }
+    checkZoneBattleResolution();
+    updateHUD();
+  }
+
+  function checkZoneBattleResolution() {
+    const alive = enemies.filter((e) => !e.dead);
+    enemies = alive;
+
+    if (state.mapId === "woods" && alive.length === 0 && !state.flags.woodsCleared) {
+      state.flags.woodsCleared = true;
+      toast("Whispering Woods wolves cleared!", "good");
+    }
+    if (state.mapId === "mill" && state.flags.millBattleActive && alive.length === 0) {
+      state.flags.millBattleActive = false;
+      state.flags.millOutcome = "defeated";
+      state.gold += 35;
+      changeMorality(12, "Defended the Old Mill");
+      addConsequence("Defeated Garrick's raiders by steel; Thomas rewarded you 35g.");
+      refreshEntities();
+    }
+    if (state.mapId === "ruins" && state.flags.malakorBattleActive && !alive.some((e) => e.isBoss)) {
+      state.flags.malakorBattleActive = false;
+      state.flags.malakorDefeated = true;
+      enemies = [];
+      refreshEntities();
+      openDialogue("malakor");
+    }
+  }
+
+  function interact() {
+    if (paused) return;
+    if (nearbyTarget) {
+      openDialogue(nearbyTarget.talkId);
+    }
+  }
+
+  function findNearbyTarget() {
+    let best = null;
+    let bestDist = 1.65;
+    for (const n of npcs) {
+      if (n.invisible) continue;
+      if (state.flags.malakorBattleActive && n.id === "malakor") continue;
+      const d = Math.hypot(n.x - state.px, n.y - state.py);
+      if (d < bestDist) {
+        bestDist = d;
+        best = n;
+      }
+    }
+    for (const o of objects) {
+      const d = Math.hypot(o.x - state.px, o.y - state.py);
+      if (d < bestDist) {
+        bestDist = d;
+        best = o;
+      }
+    }
+    return best;
+  }
+
+  function canStand(mapId, x, y) {
+    const r = 0.32;
+    const pts = [
+      [x - r, y - r],
+      [x + r, y - r],
+      [x - r, y + r],
+      [x + r, y + r]
+    ];
+    for (const [px, py] of pts) {
+      const tx = Math.floor(px);
+      const ty = Math.floor(py);
+      if (World.isSolid(mapId, tx, ty, state.flags)) return false;
+    }
+    return true;
+  }
+
+  function update(dt) {
+    animTimer += dt;
+    if (portalCooldown > 0) portalCooldown -= dt;
+    if (state.atkCooldown > 0) state.atkCooldown -= dt;
+    if (state.spellCooldown > 0) state.spellCooldown -= dt;
+    if (state.hurtCooldown > 0) state.hurtCooldown -= dt;
+
+    // Gentle Will regeneration
+    if (state.will < state.maxWill) {
+      state.will = Math.min(state.maxWill, state.will + dt * 2.4);
+      willBar.style.width = `${Math.max(0, (state.will / state.maxWill) * 100)}%`;
+      willText.textContent = `${Math.floor(state.will)}/${state.maxWill}`;
+    }
+
+    // Player movement
+    let dx = 0;
+    let dy = 0;
+    if (keys.has("KeyW") || keys.has("ArrowUp") || touchDirs.up) dy -= 1;
+    if (keys.has("KeyS") || keys.has("ArrowDown") || touchDirs.down) dy += 1;
+    if (keys.has("KeyA") || keys.has("ArrowLeft") || touchDirs.left) dx -= 1;
+    if (keys.has("KeyD") || keys.has("ArrowRight") || touchDirs.right) dx += 1;
+
+    const moving = dx !== 0 || dy !== 0;
+    if (moving) {
+      const len = Math.hypot(dx, dy);
+      dx /= len;
+      dy /= len;
+      if (Math.abs(dx) > Math.abs(dy)) state.dir = dx < 0 ? "left" : "right";
+      else state.dir = dy < 0 ? "up" : "down";
+
+      const spd = 4.6 * dt;
+      if (canStand(state.mapId, state.px + dx * spd, state.py)) state.px += dx * spd;
+      if (canStand(state.mapId, state.px, state.py + dy * spd)) state.py += dy * spd;
+
+      stepTimer += dt;
+      if (stepTimer > 0.24) {
+        stepTimer = 0;
+        SFX.step();
+      }
+    }
+
+    // Portal check
+    if (portalCooldown <= 0) {
+      const p = World.getPortalAt(state.mapId, Math.floor(state.px), Math.floor(state.py));
+      if (p) {
+        state.mapId = p.to;
+        state.px = p.tx + 0.5;
+        state.py = p.ty + 0.5;
+        portalCooldown = 0.55;
+        refreshEntities();
+        updateHUD();
+        saveGame(true);
+      }
+    }
+
+    // Ambient Fable morality aura particles around player
+    const tier = Story.getAlignmentTier(state.morality);
+    if (tier.kind === "good" && Math.random() < dt * 5) {
+      particles.push({
+        x: state.px * TILE + (Math.random() - 0.5) * 14,
+        y: state.py * TILE - 4 + (Math.random() - 0.5) * 10,
+        vx: (Math.random() - 0.5) * 0.4,
+        vy: -0.4 - Math.random() * 0.4,
+        color: Math.random() < 0.5 ? "#fef08a" : "#ffffff",
+        life: 0.7,
+        maxLife: 0.7
+      });
+    } else if (tier.kind === "evil" && Math.random() < dt * 6) {
+      particles.push({
+        x: state.px * TILE + (Math.random() - 0.5) * 14,
+        y: state.py * TILE + (Math.random() - 0.5) * 10,
+        vx: (Math.random() - 0.5) * 0.5,
+        vy: -0.6 - Math.random() * 0.5,
+        color: Math.random() < 0.6 ? "#dc2626" : "#1f2937",
+        life: 0.6,
+        maxLife: 0.6
+      });
+    }
+
+    // Enemy AI + Allies in Ruins
+    let allyTimerTick = Math.floor(animTimer * 2) !== Math.floor((animTimer - dt) * 2);
+    for (const e of enemies) {
+      if (e.hitFlash > 0) e.hitFlash -= dt;
+      const dist = Math.hypot(state.px - e.x, state.py - e.y);
+      if (dist < e.aggroDist && dist > 0.65) {
+        const vx = ((state.px - e.x) / dist) * e.speed * dt;
+        const vy = ((state.py - e.y) / dist) * e.speed * dt;
+        if (canStand(state.mapId, e.x + vx, e.y)) e.x += vx;
+        if (canStand(state.mapId, e.x, e.y + vy)) e.y += vy;
+      } else if (dist <= 0.75 && state.hurtCooldown <= 0) {
+        state.hp -= e.atk;
+        state.hurtCooldown = 0.75;
+        SFX.hurt();
+        addFloatingText(state.px * TILE, state.py * TILE - 10, `-${e.atk}`, "#ef4444");
+        updateHUD();
+        if (state.hp <= 0) {
+          state.hp = Math.floor(state.maxHp * 0.6);
+          state.will = state.maxWill;
+          state.gold = Math.max(0, state.gold - 10);
+          state.mapId = "village";
+          state.px = 10.5;
+          state.py = 6.5;
+          state.flags.millBattleActive = false;
+          state.flags.malakorBattleActive = false;
+          refreshEntities();
+          updateHUD();
+          toast("You fell in battle and awoke at Ashbrook Fountain (-10g).", "evil");
+          break;
+        }
+      }
+    }
+
+    // Ruins Allies assist in battle!
+    if (state.mapId === "ruins" && state.flags.malakorBattleActive && enemies.length > 0 && allyTimerTick) {
+      const allies = npcs.filter((n) => n.id.startsWith("ally_"));
+      if (allies.length > 0 && Math.random() < 0.45) {
+        const target = enemies[0];
+        const allyDmg = 5 * allies.length;
+        damageEnemy(target, allyDmg, 0, 0);
+        addFloatingText(allies[0].x * TILE, allies[0].y * TILE - 10, "ALLY STRIKE!", "#38bdf8");
+      }
+    }
+
+    // Projectiles
+    for (const pr of projectiles) {
+      pr.life -= dt;
+      pr.x += pr.vx * dt;
+      pr.y += pr.vy * dt;
+      spawnParticles(pr.x * TILE, pr.y * TILE, "#dc2626", 1, 0.5);
+      for (const e of enemies) {
+        if (Math.hypot(e.x - pr.x, e.y - pr.y) < 0.75) {
+          pr.life = 0;
+          damageEnemy(e, pr.dmg, Math.sign(pr.vx), Math.sign(pr.vy));
+          state.hp = Math.min(state.maxHp, state.hp + 8);
+          addFloatingText(state.px * TILE, state.py * TILE - 10, "+8 HP", "#f87171");
+          updateHUD();
+          break;
+        }
+      }
+    }
+    projectiles = projectiles.filter((p) => p.life > 0);
+
+    if (slashArc) {
+      slashArc.life -= dt;
+      if (slashArc.life <= 0) slashArc = null;
+    }
+
+    for (const p of particles) {
+      p.life -= dt;
+      p.x += p.vx;
+      p.y += p.vy;
+    }
+    particles = particles.filter((p) => p.life > 0);
+
+    for (const ft of floatingTexts) {
+      ft.life -= dt;
+      ft.y -= 14 * dt;
+    }
+    floatingTexts = floatingTexts.filter((ft) => ft.life > 0);
+
+    nearbyTarget = findNearbyTarget();
+    interactPrompt.classList.toggle("hidden", !nearbyTarget || paused);
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const frame = Math.floor(animTimer * 3) % 2;
+    const tier = Story.getAlignmentTier(state.morality);
+
+    // Draw 20x14 map tiles
+    for (let y = 0; y < World.ROWS; y++) {
+      for (let x = 0; x < World.COLS; x++) {
+        const tileName = World.getTileAt(state.mapId, x, y, state.flags);
+        const tileCanvas = Sprites.getTile(tileName, frame);
+        ctx.drawImage(tileCanvas, x * TILE, y * TILE);
+      }
+    }
+
+    // Draw interactive object markers
+    for (const o of objects) {
+      if (nearbyTarget && nearbyTarget.id === o.id) {
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(Math.floor(o.x * TILE - 8), Math.floor(o.y * TILE - 8), 16, 16);
+      }
+    }
+
+    // Draw NPCs + Fable-style overhead alignment reaction bubbles
+    for (const n of npcs) {
+      if (n.invisible) continue;
+      if (state.flags.malakorBattleActive && n.id === "malakor") continue;
+      const sx = Math.round(n.x * TILE - 8);
+      const sy = Math.round(n.y * TILE - 8);
+      const spr = Sprites.drawEntitySprite(n.sprite, frame);
+      ctx.drawImage(spr, sx, sy);
+
+      const dist = Math.hypot(n.x - state.px, n.y - state.py);
+      if (dist < 2.6 && n.id === "villager") {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+        ctx.fillRect(sx + 2, sy - 9, 12, 8);
+        ctx.font = "bold 7px monospace";
+        ctx.textAlign = "center";
+        if (tier.kind === "good") {
+          ctx.fillStyle = "#fde047";
+          ctx.fillText("♥", sx + 8, sy - 3);
+        } else if (tier.kind === "evil") {
+          ctx.fillStyle = "#ef4444";
+          ctx.fillText("!!", sx + 8, sy - 3);
+        } else {
+          ctx.fillStyle = "#cbd5e1";
+          ctx.fillText("...", sx + 8, sy - 3);
+        }
+      }
+
+      if (nearbyTarget && nearbyTarget.id === n.id) {
+        ctx.fillStyle = "#fde047";
+        ctx.font = "bold 7px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("▼", sx + 8, sy - 2);
+      }
+    }
+
+    // Draw Enemies + Health Bars
+    for (const e of enemies) {
+      const sx = Math.round(e.x * TILE - 8);
+      const sy = Math.round(e.y * TILE - 8);
+      const spr = Sprites.drawEntitySprite(e.sprite, frame);
+      ctx.drawImage(spr, sx, sy);
+      if (e.hitFlash > 0) {
+        ctx.fillStyle = "rgba(255,255,255,0.65)";
+        ctx.fillRect(sx + 2, sy + 2, 12, 12);
+      }
+      // Enemy HP bar
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(sx + 1, sy - 4, 14, 3);
+      ctx.fillStyle = e.isBoss ? "#a855f7" : "#ef4444";
+      ctx.fillRect(sx + 2, sy - 3, Math.max(0, Math.round(12 * (e.hp / e.maxHp))), 1);
+    }
+
+    // Draw Hero (morphed by Morality!)
+    const walkFrame = (keys.has("KeyW") || keys.has("KeyA") || keys.has("KeyS") || keys.has("KeyD") ||
+      keys.has("ArrowUp") || keys.has("ArrowDown") || keys.has("ArrowLeft") || keys.has("ArrowRight") ||
+      touchDirs.up || touchDirs.down || touchDirs.left || touchDirs.right)
+      ? Math.floor(animTimer * 8) % 2
+      : 0;
+    const heroSprite = Sprites.drawHeroSprite(tier.kind, state.dir, walkFrame);
+    const hx = Math.round(state.px * TILE - 8);
+    const hy = Math.round(state.py * TILE - 8);
+
+    if (state.hurtCooldown <= 0 || Math.floor(animTimer * 16) % 2 === 0) {
+      ctx.drawImage(heroSprite, hx, hy);
+    }
+
+    // Draw Sword Slash Arc
+    if (slashArc) {
+      ctx.strokeStyle = tier.kind === "evil" ? "#ef4444" : "#f8fafc";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(slashArc.x, slashArc.y, 9, 0, Math.PI * 1.3);
+      ctx.stroke();
+    }
+
+    // Projectiles
+    for (const pr of projectiles) {
+      ctx.fillStyle = "#ef4444";
+      ctx.fillRect(Math.round(pr.x * TILE - 3), Math.round(pr.y * TILE - 3), 6, 6);
+      ctx.fillStyle = "#fde047";
+      ctx.fillRect(Math.round(pr.x * TILE - 1), Math.round(pr.y * TILE - 1), 2, 2);
+    }
+
+    // Particles
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(Math.round(p.x), Math.round(p.y), 2, 2);
+    }
+    ctx.globalAlpha = 1;
+
+    // Floating Texts
+    ctx.font = "bold 7px monospace";
+    ctx.textAlign = "center";
+    for (const ft of floatingTexts) {
+      ctx.globalAlpha = Math.max(0, ft.life / ft.maxLife);
+      ctx.fillStyle = "#000000";
+      ctx.fillText(ft.text, Math.round(ft.x) + 1, Math.round(ft.y) + 1);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, Math.round(ft.x), Math.round(ft.y));
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function loop(ts) {
+    if (!running) return;
+    const dt = Math.min(0.05, (ts - lastTime) / 1000 || 0.016);
+    lastTime = ts;
+    if (!paused) update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  function startGame(fromSave = false) {
+    if (fromSave) {
+      loadGame();
+    } else {
+      state = createDefaultState();
+      saveGame(true);
+    }
+    titleOverlay.classList.add("hidden");
+    epilogueOverlay.classList.add("hidden");
+    ledgerOverlay.classList.add("hidden");
+    dialogueOverlay.classList.add("hidden");
+    paused = false;
+    refreshEntities();
+    updateHUD();
+    if (!running) {
+      running = true;
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+  }
+
+  // Event Listeners
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Tab") {
+      e.preventDefault();
+      if (!titleOverlay.classList.contains("hidden")) return;
+      if (ledgerOverlay.classList.contains("hidden")) openLedger();
+      else closeLedger();
+      return;
+    }
+    if (e.code === "Escape") {
+      if (!dialogueOverlay.classList.contains("hidden") && currentChoices.length === 0) closeDialogue();
+      else if (!ledgerOverlay.classList.contains("hidden")) closeLedger();
+      return;
+    }
+
+    // Number keys pick dialogue choices
+    if (!dialogueOverlay.classList.contains("hidden")) {
+      const idx = parseInt(e.key, 10) - 1;
+      if (!Number.isNaN(idx) && currentChoices[idx] && !currentChoices[idx].disabled) {
+        currentChoices[idx].action();
+      }
+      return;
+    }
+
+    keys.add(e.code);
+    if (e.code === "KeyE" || e.code === "Space" || e.code === "Enter") {
+      if (!paused) {
+        e.preventDefault();
+        interact();
+      }
+    } else if (e.code === "KeyJ" || e.code === "KeyF") {
+      swordAttack();
+    } else if (e.code === "KeyK" || e.code === "KeyQ") {
+      castWillSpell();
+    } else if (e.code === "KeyH") {
+      drinkPotion();
+    } else if (e.code === "KeyM") {
+      const m = SFX.toggleMute();
+      btnMute.textContent = m ? "SFX: OFF" : "SFX: ON";
+    }
+  });
+
+  window.addEventListener("keyup", (e) => keys.delete(e.code));
+
+  // Touch D-Pad & Action Buttons
+  document.querySelectorAll(".dpad-btn").forEach((btn) => {
+    const dir = btn.dataset.dir;
+    const setDir = (v) => { touchDirs[dir] = v; };
+    btn.addEventListener("pointerdown", (e) => { e.preventDefault(); setDir(true); });
+    btn.addEventListener("pointerup", () => setDir(false));
+    btn.addEventListener("pointerleave", () => setDir(false));
+    btn.addEventListener("pointercancel", () => setDir(false));
+  });
+
+  document.getElementById("btn-new-game").addEventListener("click", () => startGame(false));
+  btnContinue.addEventListener("click", () => startGame(true));
+  document.getElementById("btn-ledger").addEventListener("click", () => {
+    if (ledgerOverlay.classList.contains("hidden")) openLedger();
+    else closeLedger();
+  });
+  document.getElementById("btn-close-ledger").addEventListener("click", closeLedger);
+  btnCloseDialogue.addEventListener("click", closeDialogue);
+  btnMute.addEventListener("click", () => {
+    const m = SFX.toggleMute();
+    btnMute.textContent = m ? "SFX: OFF" : "SFX: ON";
+  });
+  document.getElementById("btn-potion").addEventListener("click", drinkPotion);
+  document.getElementById("btn-attack").addEventListener("click", swordAttack);
+  document.getElementById("btn-spell").addEventListener("click", castWillSpell);
+  document.getElementById("btn-interact").addEventListener("click", interact);
+  document.getElementById("btn-save-now").addEventListener("click", () => saveGame(false));
+  document.getElementById("btn-reset-game").addEventListener("click", () => startGame(false));
+  document.getElementById("btn-epilogue-keep-playing").addEventListener("click", () => {
+    epilogueOverlay.classList.add("hidden");
+    paused = false;
+  });
+  document.getElementById("btn-epilogue-replay").addEventListener("click", () => startGame(false));
+
+  // Show Continue button if a save exists
+  if (localStorage.getItem(SAVE_KEY)) {
+    btnContinue.classList.remove("hidden");
+  }
+
+  // Initial background render behind title screen
+  refreshEntities();
+  updateHUD();
+  render();
+
+  // PWA Service Worker & Install Prompt
+  if ("serviceWorker" in navigator && (location.protocol === "http:" || location.protocol === "https:")) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  let deferredInstallPrompt = null;
+  const installBtn = document.getElementById("btn-install-pwa");
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installBtn) installBtn.classList.remove("hidden");
+  });
+  if (installBtn) {
+    installBtn.addEventListener("click", async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      installBtn.classList.add("hidden");
+    });
+  }
+})();

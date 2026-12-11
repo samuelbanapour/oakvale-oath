@@ -1,0 +1,14 @@
+{
+  "name": "oakvale-oath",
+  "version": "1.0.0",
+  "private": true,
+  "description": "2D pixel-art morality RPG PWA",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  }
+}
