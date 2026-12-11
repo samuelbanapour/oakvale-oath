@@ -203,11 +203,21 @@ window.Story = (() => {
     const isGood = align.kind === "good";
     const isEvil = align.kind === "evil";
 
-    // Waystone Fast Travel
+    // Waystone Fast Travel & Safe Spot Rest
     if (talkId === "waystone") {
       f.discoveredWaystones = f.discoveredWaystones || { village: true };
       f.discoveredWaystones[state.mapId] = true;
-      const choices = [];
+      const choices = [
+        {
+          label: "Rest by the Waystone & Auto-Save (Restore HP & Will)",
+          tag: "Safe Spot",
+          tagClass: "moral-good",
+          action: () => {
+            api.restAtSafeSpot(`${World.WAYSTONES[state.mapId].label} Waystone`);
+            api.closeDialogue();
+          }
+        }
+      ];
       for (const [id, ws] of Object.entries(World.WAYSTONES)) {
         if (id !== state.mapId && f.discoveredWaystones[id]) {
           choices.push({
@@ -224,10 +234,32 @@ window.Story = (() => {
       choices.push({ label: "Remain here.", action: () => api.closeDialogue() });
       return {
         speaker: `${World.WAYSTONES[state.mapId].label} Waystone`,
-        role: "Ancient Travel Stone",
+        role: "Safe Spot & Travel Stone",
         portrait: "guildmaster",
-        text: "Blue runes hum inside the stone. Attuning a Waystone lets you fast-travel instantly between any Waystones you have discovered across the 6 regions.",
+        text: "Blue runes radiate a protective Sanctuary barrier. Monsters cannot cross this ring, and resting here restores your strength and binds your Auto-Save respawn point.",
         choices
+      };
+    }
+
+    if (talkId === "campfire_rest") {
+      const campName = obj?.safeName || "Sanctuary Campfire";
+      return {
+        speaker: campName,
+        role: "Sanctuary Safe Spot",
+        portrait: "hermit",
+        text: "Warm embers hold back the monsters of the wild. You can rest here to mend your wounds, restore Willpower, and anchor your Auto-Save respawn point.",
+        choices: [
+          {
+            label: "Rest at the Hearth & Auto-Save (Full HP & Will)",
+            tag: "Safe Spot",
+            tagClass: "moral-good",
+            action: () => {
+              api.restAtSafeSpot(campName);
+              api.closeDialogue();
+            }
+          },
+          { label: "Keep moving.", action: () => api.closeDialogue() }
+        ]
       };
     }
 
@@ -1516,12 +1548,11 @@ window.Story = (() => {
           : "Cool spring water restores weary travelers.",
         choices: [
           {
-            label: "Drink from the fountain (Full HP & Will)",
+            label: "Drink & Rest at Fountain (Full HP, Will & Auto-Save)",
+            tag: "Safe Spot",
+            tagClass: "moral-good",
             action: () => {
-              state.hp = state.maxHp;
-              state.will = state.maxWill;
-              SFX.spellGood();
-              api.toast("HP & Will fully restored!", "good");
+              api.restAtSafeSpot("Ashbrook Fountain");
               api.closeDialogue();
             }
           },

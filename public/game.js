@@ -1,6 +1,7 @@
 // Oakvale Oath — Scrolling Camera, Minimap, Combat, Side Quests & Fast Travel
 (() => {
   const SAVE_KEY = "oakvale_oath_save_v2";
+  const BACKUP_KEY = "oakvale_oath_autosave_v2";
   const TILE = Sprites.TILE;
 
   const canvas = document.getElementById("game-canvas");
@@ -15,6 +16,8 @@
   const alignmentTitle = document.getElementById("alignment-title");
   const moralityMarker = document.getElementById("morality-marker");
   const zoneBadge = document.getElementById("zone-badge");
+  const safeBadge = document.getElementById("safe-badge");
+  const autosaveBadge = document.getElementById("autosave-badge");
   const questHintEl = document.getElementById("quest-hint");
   const potionCountEl = document.getElementById("potion-count");
   const interactPrompt = document.getElementById("interact-prompt");
@@ -53,6 +56,9 @@
   let camX = 0;
   let camY = 0;
   let minimapCache = {};
+  let autoSaveTimer = 0;
+  let currentSafeSpotId = null;
+  let badgeFlashTimer = null;
 
   const keys = new Set();
   const touchDirs = { up: false, down: false, left: false, right: false };
@@ -77,32 +83,57 @@
       spellCooldown: 0,
       hurtCooldown: 0,
       flags: { discoveredWaystones: { village: true } },
-      consequences: []
+      consequences: [],
+      lastSafeSpot: { mapId: "village", x: 40.5, y: 36.5, name: "Ashbrook Fountain" },
+      lastSavedAt: null
     };
   }
 
-  function saveGame(silent = false) {
+  function formatSaveTime(ts) {
+    if (!ts) return "Not yet";
+    const d = new Date(ts);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function flashAutoSaveBadge(label = "AUTO-SAVED") {
+    if (!autosaveBadge) return;
+    autosaveBadge.textContent = label;
+    autosaveBadge.classList.add("flash");
+    if (badgeFlashTimer) clearTimeout(badgeFlashTimer);
+    badgeFlashTimer = setTimeout(() => {
+      autosaveBadge.classList.remove("flash");
+      autosaveBadge.textContent = `SAVED ${formatSaveTime(state.lastSavedAt)}`;
+    }, 1800);
+  }
+
+  function saveGame(silent = false, reason = "Auto-Save") {
     try {
-      localStorage.setItem(SAVE_KEY, JSON.stringify(state));
-      if (!silent) toast("Progress saved!", "decision");
+      state.lastSavedAt = Date.now();
+      const payload = JSON.stringify(state);
+      localStorage.setItem(SAVE_KEY, payload);
+      localStorage.setItem(BACKUP_KEY, payload);
+      flashAutoSaveBadge(silent ? "AUTO-SAVED" : "SAVED");
+      if (!silent) toast(`Progress saved (${reason})!`, "decision");
     } catch (_) {}
   }
 
   function loadGame() {
-    try {
-      const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return false;
-      const parsed = JSON.parse(raw);
-      state = {
-        ...createDefaultState(),
-        ...parsed,
-        flags: { discoveredWaystones: { village: true }, ...(parsed.flags || {}) },
-        consequences: parsed.consequences || []
-      };
-      return true;
-    } catch (_) {
-      return false;
+    for (const key of [SAVE_KEY, BACKUP_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        state = {
+          ...createDefaultState(),
+          ...parsed,
+          flags: { discoveredWaystones: { village: true }, ...(parsed.flags || {}) },
+          consequences: parsed.consequences || [],
+          lastSafeSpot: parsed.lastSafeSpot || { mapId: "village", x: 40.5, y: 36.5, name: "Ashbrook Fountain" }
+        };
+        return true;
+      } catch (_) {}
     }
+    return false;
   }
 
   function toast(msg, kind = "decision") {
@@ -232,6 +263,18 @@
     spawnZoneEnemies: () => {
       enemies = World.createZoneEnemies(state.mapId, state);
     },
+    restAtSafeSpot: (spotName) => {
+      state.hp = state.maxHp;
+      state.will = state.maxWill;
+      const spot = World.findSafeSpotAt(state.mapId, state.px, state.py, state);
+      if (spot) {
+        state.lastSafeSpot = { mapId: state.mapId, x: spot.respawnX, y: spot.respawnY, name: spot.name };
+      }
+      SFX.spellGood();
+      saveGame(true, "Safe Spot Rest");
+      toast(`Rested & Auto-Saved at ${spotName}!`, "good");
+      updateHUD();
+    },
     finishEnding: (finalChoice) => {
       closeDialogue();
       const epi = Story.buildEpilogue(state, finalChoice);
@@ -311,7 +354,9 @@
       `<div><strong>Health:</strong> ${Math.ceil(state.hp)} / ${state.maxHp} · <strong>Will:</strong> ${Math.floor(state.will)} / ${state.maxWill}</div>` +
       `<div><strong>Sword Attack:</strong> ${state.atk} · <strong>Will Spell:</strong> ${state.spellPower}</div>` +
       `<div><strong>Gold:</strong> ${state.gold}g · <strong>Potions:</strong> ${state.potions}</div>` +
-      `<div><strong>Position:</strong> ${World.MAPS[state.mapId].name} (${Math.floor(state.px)}, ${Math.floor(state.py)})</div>`;
+      `<div><strong>Position:</strong> ${World.MAPS[state.mapId].name} (${Math.floor(state.px)}, ${Math.floor(state.py)})</div>` +
+      `<div><strong>Safe Spot Anchor:</strong> ${state.lastSafeSpot?.name || "Ashbrook Fountain"}</div>` +
+      `<div><strong>Last Auto-Save:</strong> ${formatSaveTime(state.lastSavedAt)}</div>`;
 
     const gearEl = document.getElementById("ledger-gear");
     const boons = [];
@@ -561,10 +606,41 @@
 
   function update(dt) {
     animTimer += dt;
+    autoSaveTimer += dt;
     if (portalCooldown > 0) portalCooldown -= dt;
     if (state.atkCooldown > 0) state.atkCooldown -= dt;
     if (state.spellCooldown > 0) state.spellCooldown -= dt;
     if (state.hurtCooldown > 0) state.hurtCooldown -= dt;
+
+    if (autoSaveTimer >= 30) {
+      autoSaveTimer = 0;
+      saveGame(true, "Periodic Auto-Save");
+    }
+
+    // Safe Spot Sanctuary check: regen, respawn anchor, auto-save on entry
+    const safeSpot = World.findSafeSpotAt(state.mapId, state.px, state.py, state);
+    if (safeBadge) {
+      safeBadge.classList.toggle("hidden", !safeSpot);
+      if (safeSpot) safeBadge.textContent = `SAFE: ${safeSpot.name.toUpperCase()}`;
+    }
+    if (safeSpot) {
+      if (currentSafeSpotId !== safeSpot.id) {
+        currentSafeSpotId = safeSpot.id;
+        state.lastSafeSpot = { mapId: state.mapId, x: safeSpot.respawnX, y: safeSpot.respawnY, name: safeSpot.name };
+        saveGame(true, safeSpot.name);
+        toast(`Entered Safe Spot: ${safeSpot.name} (Auto-Saved)`, "good");
+      }
+      if (state.hp < state.maxHp) {
+        state.hp = Math.min(state.maxHp, state.hp + dt * 4.5);
+        hpBar.style.width = `${Math.max(0, (state.hp / state.maxHp) * 100)}%`;
+        hpText.textContent = `${Math.ceil(state.hp)}/${state.maxHp}`;
+      }
+      if (state.will < state.maxWill) {
+        state.will = Math.min(state.maxWill, state.will + dt * 6.5);
+      }
+    } else {
+      currentSafeSpotId = null;
+    }
 
     if (state.will < state.maxWill) {
       state.will = Math.min(state.maxWill, state.will + dt * 2.6);
@@ -645,35 +721,39 @@
       });
     }
 
-    // Enemy AI
+    // Enemy AI (Safe Spots block enemies and prevent player damage inside sanctuary)
     const allyTimerTick = Math.floor(animTimer * 2) !== Math.floor((animTimer - dt) * 2);
     for (const e of enemies) {
       if (e.hitFlash > 0) e.hitFlash -= dt;
       const dist = Math.hypot(state.px - e.x, state.py - e.y);
-      if (dist < e.aggroDist && dist > 0.65) {
+      if (!safeSpot && dist < e.aggroDist && dist > 0.65) {
         const vx = ((state.px - e.x) / dist) * e.speed * dt;
         const vy = ((state.py - e.y) / dist) * e.speed * dt;
-        if (canStand(state.mapId, e.x + vx, e.y)) e.x += vx;
-        if (canStand(state.mapId, e.x, e.y + vy)) e.y += vy;
-      } else if (dist <= 0.78 && state.hurtCooldown <= 0) {
+        const nextX = e.x + vx;
+        const nextY = e.y + vy;
+        if (canStand(state.mapId, nextX, e.y) && !World.findSafeSpotAt(state.mapId, nextX, e.y, state)) e.x = nextX;
+        if (canStand(state.mapId, e.x, nextY) && !World.findSafeSpotAt(state.mapId, e.x, nextY, state)) e.y = nextY;
+      } else if (!safeSpot && dist <= 0.78 && state.hurtCooldown <= 0) {
         state.hp -= e.atk;
         state.hurtCooldown = 0.75;
         SFX.hurt();
         addFloatingText(state.px * TILE, state.py * TILE - 10, `-${e.atk}`, "#ef4444");
         updateHUD();
         if (state.hp <= 0) {
-          state.hp = Math.floor(state.maxHp * 0.6);
+          const anchor = state.lastSafeSpot || { mapId: "village", x: 40.5, y: 36.5, name: "Ashbrook Fountain" };
+          state.hp = Math.floor(state.maxHp * 0.75);
           state.will = state.maxWill;
           state.gold = Math.max(0, state.gold - 10);
-          state.mapId = "village";
-          state.px = 40.5;
-          state.py = 36.5;
+          state.mapId = anchor.mapId;
+          state.px = anchor.x;
+          state.py = anchor.y;
           state.flags.millBattleActive = false;
           state.flags.malakorBattleActive = false;
           refreshEntities();
           updateCamera();
           updateHUD();
-          toast("You fell in battle and awoke at Ashbrook Fountain (-10g).", "evil");
+          saveGame(true, "Respawn");
+          toast(`Revived at Safe Spot: ${anchor.name} (-10g).`, "evil");
           break;
         }
       }
@@ -770,6 +850,12 @@
     const sx = mw / World.COLS;
     const sy = mh / World.ROWS;
 
+    // Safe Spot dots (emerald)
+    for (const s of World.getSafeSpots(state.mapId, state)) {
+      ctx.fillStyle = "#34d399";
+      ctx.fillRect(mx + Math.round(s.x * sx) - 1, my + Math.round(s.y * sy) - 1, 2, 2);
+    }
+
     // Quest / NPC dots
     for (const n of npcs) {
       const marker = Story.getNPCQuestMarker(n, state);
@@ -804,6 +890,21 @@
         const tileCanvas = Sprites.getTile(tileName, frame);
         ctx.drawImage(tileCanvas, x * TILE, y * TILE);
       }
+    }
+
+    // Sanctuary Safe Spot rings
+    for (const s of World.getSafeSpots(state.mapId, state)) {
+      const px = s.x * TILE;
+      const py = s.y * TILE;
+      const pr = s.radius * TILE;
+      ctx.save();
+      ctx.strokeStyle = frame === 0 ? "rgba(52, 211, 153, 0.55)" : "rgba(110, 231, 183, 0.8)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     for (const o of objects) {
@@ -1023,9 +1124,19 @@
   });
   document.getElementById("btn-epilogue-replay").addEventListener("click", () => startGame(false));
 
-  if (localStorage.getItem(SAVE_KEY)) {
+  if (localStorage.getItem(SAVE_KEY) || localStorage.getItem(BACKUP_KEY)) {
     btnContinue.classList.remove("hidden");
   }
+
+  // Auto-save whenever the tab/app is backgrounded or closed
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && running) {
+      saveGame(true, "Background Auto-Save");
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    if (running) saveGame(true, "Exit Auto-Save");
+  });
 
   refreshEntities();
   updateCamera();

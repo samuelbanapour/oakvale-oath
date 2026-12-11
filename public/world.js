@@ -79,6 +79,45 @@ window.World = (() => {
     ruins: { x: 7, y: 32, label: "Citadel Gate" }
   };
 
+  const SAFE_SPOTS = {
+    village: [
+      { id: "safe_fountain", name: "Ashbrook Fountain", x: 39.5, y: 34.5, radius: 4.0, respawnX: 40.5, respawnY: 36.5 }
+    ],
+    highlands: [
+      { id: "safe_highlands_ws", name: "Frostcrest Base Camp", x: 38.5, y: 63.5, radius: 3.5, respawnX: 39.5, respawnY: 64.5 },
+      { id: "safe_ridge_fire", name: "Signal Ridge Campfire", x: 65.5, y: 14.5, radius: 3.5, respawnX: 64.5, respawnY: 15.5, campfire: true }
+    ],
+    woods: [
+      { id: "safe_woods_ws", name: "Whispering Waystone", x: 7.5, y: 32.5, radius: 3.5, respawnX: 8.5, respawnY: 34.5 },
+      { id: "safe_kael_hearth", name: "Ranger Kael's Hearth", x: 21.5, y: 56.5, radius: 3.5, respawnX: 20.5, respawnY: 56.5, campfire: true }
+    ],
+    mill: [
+      { id: "safe_mill_ws", name: "Silver Crossing Sanctuary", x: 37.5, y: 26.5, radius: 3.5, respawnX: 38.5, respawnY: 27.5 }
+    ],
+    marsh: [
+      { id: "safe_marsh_ws", name: "Fen Pier Waystone", x: 7.5, y: 32.5, radius: 3.5, respawnX: 8.5, respawnY: 34.5 },
+      { id: "safe_morwen_hearth", name: "Morwen's Hearth", x: 29.5, y: 25.5, radius: 3.2, respawnX: 28.5, respawnY: 25.5, campfire: true }
+    ],
+    ruins: [
+      { id: "safe_ruins_ws", name: "Citadel Gate Sanctuary", x: 7.5, y: 32.5, radius: 3.5, respawnX: 8.5, respawnY: 34.5 }
+    ]
+  };
+
+  function getSafeSpots(mapId, state = { flags: {} }) {
+    const base = SAFE_SPOTS[mapId] || [];
+    if (mapId === "woods" && state.flags?.shrine === "good") {
+      return [...base, { id: "safe_shrine_good", name: "Radiant Twin-Moon Shrine", x: 40.5, y: 13.5, radius: 3.5, respawnX: 40.5, respawnY: 14.5 }];
+    }
+    return base;
+  }
+
+  function findSafeSpotAt(mapId, x, y, state = { flags: {} }) {
+    for (const s of getSafeSpots(mapId, state)) {
+      if (Math.hypot(x - s.x, y - s.y) <= s.radius) return s;
+    }
+    return null;
+  }
+
   const SOLID_TILES = new Set([
     "tree", "pineTree", "deadtree", "mountainWall", "wall", "roof", "roofBurned",
     "millWheel", "millBurned", "fence", "rock", "pillar", "water", "swampWater",
@@ -543,6 +582,11 @@ window.World = (() => {
     if (ws) {
       objs.push({ id: `ws_${mapId}`, x: ws.x + 0.5, y: ws.y + 0.5, label: `${ws.label} Waystone`, talkId: "waystone" });
     }
+    for (const s of getSafeSpots(mapId, state)) {
+      if (s.campfire) {
+        objs.push({ id: s.id, x: s.x, y: s.y, label: `${s.name} (Safe Spot)`, talkId: "campfire_rest", safeName: s.name });
+      }
+    }
 
     if (mapId === "village") {
       objs.push(
@@ -644,6 +688,9 @@ window.World = (() => {
     ROWS,
     MAPS,
     WAYSTONES,
+    SAFE_SPOTS,
+    getSafeSpots,
+    findSafeSpotAt,
     getTileAt,
     isSolid,
     getPortalAt,
