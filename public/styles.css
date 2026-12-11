@@ -547,6 +547,17 @@ kbd {
   flex-wrap: wrap;
 }
 
+.waystone-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.scroll-box {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
 .quest-item {
   margin-bottom: 6px;
   padding-bottom: 6px;

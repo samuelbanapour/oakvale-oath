@@ -78,11 +78,11 @@
         <div class="pixel-panel title-panel">
           <div class="title-emblem">⚔️ ⚖️ 🕯️</div>
           <h1>OAKVALE OATH</h1>
-          <p class="subtitle">A 2D Pixel RPG where every choice carves the world — and your soul.</p>
+          <p class="subtitle">A 2D Pixel RPG across 6 vast regions where every choice carves the world — and your soul.</p>
           <div class="title-features">
             <div><span class="hl-gold">✦ Morality Morphing:</span> Good acts sprout a radiant halo; cruel deeds forge horns &amp; shadow aura.</div>
-            <div><span class="hl-cyan">✦ Decisions Matter:</span> Not every choice is moral — tactical &amp; political choices reshape Ashbrook too.</div>
-            <div><span class="hl-rose">✦ Living World:</span> NPCs react to your reputation, shops adjust prices, and buildings stand or burn.</div>
+            <div><span class="hl-cyan">✦ Main &amp; Side Quests:</span> 7 Main Story arcs + 10 branching Side Quests across 33,600 tiles.</div>
+            <div><span class="hl-rose">✦ Living World:</span> NPCs react to your alignment, shops adjust prices, and Waystones unlock fast travel.</div>
           </div>
           <div class="controls-grid">
             <div><kbd>WASD</kbd> / <kbd>Arrows</kbd> Move</div>
@@ -128,14 +128,18 @@
               <div id="ledger-stats" class="ledger-box"></div>
               <h3>Boons &amp; Gear</h3>
               <div id="ledger-gear" class="ledger-box"></div>
+              <h3>Fast Travel (Waystones)</h3>
+              <div id="ledger-waystones" class="ledger-box waystone-list"></div>
               <div class="ledger-footer-actions">
                 <button id="btn-save-now" class="pixel-btn">Save Progress</button>
                 <button id="btn-reset-game" class="pixel-btn danger">Restart Journey</button>
               </div>
             </section>
             <section class="ledger-col">
-              <h3>Quests &amp; Rumors</h3>
+              <h3>Main Story</h3>
               <div id="ledger-quests" class="ledger-box scroll-box"></div>
+              <h3>Side Quests</h3>
+              <div id="ledger-sidequests" class="ledger-box scroll-box"></div>
               <h3>World Consequences</h3>
               <div id="ledger-consequences" class="ledger-box scroll-box"></div>
             </section>
